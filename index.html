@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>إدارة المنتجات</title>
+  <style>
+    :root { --card:#ffffff; --bg:#f6f7fb; --text:#1f2937; --muted:#6b7280; --primary:#2563eb; --danger:#dc2626; --warn:#f59e0b; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; background:var(--bg); color:var(--text); }
+    header { position:sticky; top:0; background:#fff; border-bottom:1px solid #e5e7eb; padding:10px 16px; z-index:10; }
+    header h1 { margin:0; font-size:20px; }
+    .container { max-width:980px; margin:20px auto; padding:0 12px; }
+    .card { background:var(--card); border:1px solid #e5e7eb; border-radius:16px; box-shadow: 0 4px 16px rgba(0,0,0,.04); }
+    .pad { padding:16px; }
+    form .row { display:grid; grid-template-columns: 1fr; gap:10px; }
+    @media (min-width:640px){ form .row.two { grid-template-columns: 1fr 1fr; } }
+    input, textarea, button { width:100%; padding:12px; border:1px solid #d1d5db; border-radius:10px; font-size:16px; background:#fff; color:inherit; }
+    textarea { min-height:90px; resize:vertical; }
+    label { font-size:14px; color:var(--muted); margin-bottom:6px; display:block; }
+    .btn { cursor:pointer; border:none; border-radius:12px; padding:12px 16px; font-weight:600; }
+    .btn-primary{ background:var(--primary); color:#fff; }
+    .btn-ghost{ background:#eef2ff; color:#1e3a8a; }
+    .btn-warn{ background:#fff7ed; color:#9a3412; border:1px solid #fed7aa; }
+    .btn-danger{ background:#fee2e2; color:#7f1d1d; border:1px solid #fecaca; }
+    .toolbar{ display:flex; gap:8px; flex-wrap:wrap; }
+    .list { margin-top:16px; display:grid; gap:12px; }
+    .item { padding:14px; border-radius:14px; border:1px solid #e5e7eb; background:#fff; display:flex; gap:12px; align-items:center; cursor:pointer; }
+    .thumb { width:64px; height:64px; border-radius:10px; background:#f3f4f6; object-fit:cover; border:1px solid #e5e7eb; }
+    .meta { flex:1; }
+    .meta h3 { margin:0 0 4px; font-size:18px; }
+    .muted { color:var(--muted); font-size:13px; }
+    .search { margin:16px 0; display:flex; gap:8px; }
+    .hidden { display:none !important; }
+    .spacer{ height:8px; }
+    .media { max-width:100%; border-radius:12px; border:1px solid #e5e7eb; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>📦 إدارة المنتجات</h1>
+  </header>
+
+  <div id="app" class="container"></div>
+
+  <template id="homeTpl">
+    <div class="card pad">
+      <h2 style="margin-top:0">إضافة منتج جديد</h2>
+      <form id="productForm">
+        <div class="row two">
+          <div>
+            <label for="name">اسم المنتج</label>
+            <input id="name" required placeholder="مثال: كرتونة سماعات" />
+          </div>
+          <div>
+            <label for="price">سعر المنتج (جنيه)</label>
+            <input id="price" type="number" inputmode="decimal" min="0" step="0.01" required placeholder="مثال: 250" />
+          </div>
+        </div>
+        <div class="spacer"></div>
+        <div class="row two">
+          <div>
+            <label for="location">مكان المنتج</label>
+            <input id="location" placeholder="مثال: مخزن 2، رف A3" />
+          </div>
+          <div>
+            <label for="description">وصف المنتج</label>
+            <input id="description" placeholder="ملاحظات أو مواصفات" />
+          </div>
+        </div>
+        <div class="spacer"></div>
+        <div class="row two">
+          <div>
+            <label for="video">إضافة فيديو</label>
+            <input id="video" type="file" accept="video/*" />
+          </div>
+          <div>
+            <label for="image">إضافة صورة</label>
+            <input id="image" type="file" accept="image/*" />
+          </div>
+        </div>
+        <div class="spacer"></div>
+        <button class="btn btn-primary" type="submit">💾 حفظ المنتج</button>
+      </form>
+    </div>
+
+    <div class="search">
+      <input id="search" placeholder="🔎 ابحث بالاسم" />
+      <button id="clearSearch" class="btn btn-ghost" type="button">مسح</button>
+    </div>
+
+    <div id="list" class="list"></div>
+  </template>
+
+  <template id="detailTpl">
+    <div class="card pad" id="detailCard"></div>
+  </template>
+
+  <script>
+    // ====== تخزين البيانات ======
+    const META_KEY = 'products_meta_v2';
+    /** @type {Array<{id:string,name:string,price:number,location:string,description:string,imageKey?:string|null,videoKey?:string|null,createdAt:number}>} */
+    let meta = [];
+
+    function loadMeta(){
+      try{ meta = JSON.parse(localStorage.getItem(META_KEY) || '[]'); }
+      catch{ meta = []; }
+    }
+    function saveMeta(){ localStorage.setItem(META_KEY, JSON.stringify(meta)); }
+
+    // ====== IndexedDB لتخزين الميديا (صور/فيديو) ======
+    let dbPromise;
+    function openDB(){
+      if(dbPromise) return dbPromise;
+      dbPromise = new Promise((resolve, reject)=>{
+        const req = indexedDB.open('products-db', 1);
+        req.onupgradeneeded = (e)=>{ e.target.result.createObjectStore('media'); };
+        req.onsuccess = ()=> resolve(req.result);
+        req.onerror = ()=> reject(req.error);
+      });
+      return dbPromise;
+    }
+    async function putBlob(key, blob){ const db = await openDB(); return new Promise((res,rej)=>{ const tx = db.transaction('media','readwrite'); tx.objectStore('media').put(blob, key); tx.oncomplete=()=>res(key); tx.onerror=()=>rej(tx.error); }); }
+    async function getBlob(key){ const db = await openDB(); return new Promise((res,rej)=>{ const tx = db.transaction('media','readonly'); const g = tx.objectStore('media').get(key); g.onsuccess=()=>res(g.result||null); g.onerror=()=>rej(g.error); }); }
+    async function delBlob(key){ const db = await openDB(); return new Promise((res,rej)=>{ const tx = db.transaction('media','readwrite'); tx.objectStore('media').delete(key); tx.oncomplete=()=>res(); tx.onerror=()=>rej(tx.error); }); }
+
+    const urlCache = new Map();
+    async function blobUrl(key){
+      if(!key) return null;
+      const cached = urlCache.get(key); if(cached) return cached;
+      const blob = await getBlob(key); if(!blob) return null;
+      const u = URL.createObjectURL(blob); urlCache.set(key, u); return u;
+    }
+    function revokeAllUrls(){ for(const u of urlCache.values()) URL.revokeObjectURL(u); urlCache.clear(); }
+
+    // ====== أدوات ======
+    const $ = (sel, root=document) => root.querySelector(sel);
+    const $$ = (sel, root=document) => Array.from(root.querySelectorAll(sel));
+    const byId = id => meta.find(x=>x.id===id) || null;
+    const genId = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
+
+    // ====== الراوتر (صفحات:
+    // #/ => القائمة + إضافة
+    // #/item/:id => تفاصيل
+    // #/edit/:id => تعديل )
+    window.addEventListener('hashchange', router);
+
+    const app = $('#app');
+
+    function router(){
+      revokeAllUrls();
+      const hash = location.hash.replace(/^#\//,'');
+      if(!hash){ renderHome(); return; }
+      const [page, id] = hash.split('/');
+      if(page === 'item' && id){ renderDetail(id); return; }
+      if(page === 'edit' && id){ renderEdit(id); return; }
+      // غير معروف -> ارجع للرئيسية
+      location.hash = '#/';
+    }
+
+    // ====== الصفحة الرئيسية ======
+    function renderHome(){
+      app.innerHTML = '';
+      const tpl = document.importNode($('#homeTpl').content, true);
+      app.appendChild(tpl);
+
+      const form = $('#productForm');
+      const listEl = $('#list');
+      const search = $('#search');
+      const clearBtn = $('#clearSearch');
+
+      function renderList(){
+        listEl.innerHTML='';
+        const q = (search.value||'').trim().toLowerCase();
+        const items = meta
+          .slice().sort((a,b)=>b.createdAt - a.createdAt)
+          .filter(m => !q || (m.name||'').toLowerCase().includes(q));
+        if(items.length===0){
+          const empty = document.createElement('div');
+          empty.className = 'card pad';
+          empty.textContent = 'لا توجد منتجات بعد';
+          listEl.appendChild(empty);
+          return;
+        }
+        items.forEach(async m => {
+          const row = document.createElement('div');
+          row.className = 'item';
+          const img = document.createElement('img');
+          img.className = 'thumb';
+          const imgUrl = await blobUrl(m.imageKey);
+          if(imgUrl){ img.src = imgUrl; } else { img.src = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2264%22 height=%2264%22%3E%3Crect width=%2264%22 height=%2264%22 fill=%22%23f3f4f6%22/%3E%3C/svg%3E'; }
+          const metaDiv = document.createElement('div'); metaDiv.className='meta';
+          metaDiv.innerHTML = `<h3>${escapeHtml(m.name||'بدون اسم')}</h3><div class="muted">💰 ${formatPrice(m.price)} · 📍 ${escapeHtml(m.location||'-')}</div>`;
+          const goBtn = document.createElement('button'); goBtn.className='btn btn-ghost'; goBtn.textContent='عرض';
+          goBtn.addEventListener('click',(e)=>{ e.stopPropagation(); location.hash = '#/item/' + m.id; });
+          row.addEventListener('click',()=> location.hash = '#/item/' + m.id);
+          row.appendChild(img); row.appendChild(metaDiv); row.appendChild(goBtn);
+          listEl.appendChild(row);
+        });
+      }
+
+      form.addEventListener('submit', async (e)=>{
+        e.preventDefault();
+        const id = genId();
+        const name = $('#name').value.trim();
+        const price = parseFloat($('#price').value || '0');
+        const locationTxt = $('#location').value.trim();
+        const description = $('#description').value.trim();
+        const imageFile = $('#image').files[0] || null;
+        const videoFile = $('#video').files[0] || null;
+
+        const entry = { id, name, price, location: locationTxt, description, imageKey:null, videoKey:null, createdAt: Date.now() };
+        if(imageFile){ entry.imageKey = 'img_'+id; await putBlob(entry.imageKey, imageFile); }
+        if(videoFile){ entry.videoKey = 'vid_'+id; await putBlob(entry.videoKey, videoFile); }
+        meta.push(entry); saveMeta();
+        // بعد الحفظ افتح صفحة المنتج مباشرة
+        location.hash = '#/item/' + id;
+      });
+
+      search.addEventListener('input', renderList);
+      clearBtn.addEventListener('click', ()=>{ search.value=''; renderList(); });
+
+      renderList();
+    }
+
+    // ====== صفحة التفاصيل ======
+    async function renderDetail(id){
+      const m = byId(id); if(!m){ location.hash = '#/'; return; }
+      app.innerHTML = '';
+      const card = document.importNode($('#detailTpl').content, true);
+      app.appendChild(card);
+
+      const wrap = $('#detailCard');
+      const imgUrl = await blobUrl(m.imageKey);
+      const vidUrl = await blobUrl(m.videoKey);
+
+      wrap.innerHTML = `
+        <div class="toolbar" style="justify-content:space-between; align-items:center; margin-bottom:10px;">
+          <button class="btn btn-ghost" onclick="location.hash='#/'">⬅︎ رجوع</button>
+          <div class="toolbar">
+            <button class="btn btn-warn" onclick="location.hash='#/edit/${m.id}'">✏︎ تعديل</button>
+            <button class="btn btn-danger" id="delBtn">🗑 حذف</button>
+          </div>
+        </div>
+        <h2 style="margin:6px 0 12px">${escapeHtml(m.name)}</h2>
+        <div class="muted" style="margin-bottom:12px;">تم الإنشاء: ${new Date(m.createdAt).toLocaleString('ar-EG')}</div>
+        <div class="row two">
+          <div class="card pad">
+            <div><b>السعر:</b> ${formatPrice(m.price)}</div>
+            <div><b>المكان:</b> ${escapeHtml(m.location||'-')}</div>
+            <div><b>الوصف:</b> ${escapeHtml(m.description||'-')}</div>
+          </div>
+          <div class="card pad">
+            ${imgUrl ? `<img class="media" src="${imgUrl}" alt="صورة المنتج">` : '<div class="muted">لا توجد صورة</div>'}
+            <div class="spacer"></div>
+            ${vidUrl ? `<video class="media" controls preload="metadata" src="${vidUrl}"></video>` : '<div class="muted">لا يوجد فيديو</div>'}
+          </div>
+        </div>
+      `;
+
+      $('#delBtn').addEventListener('click', async ()=>{
+        if(!confirm('هل تريد حذف هذا المنتج؟')) return;
+        // حذف الميديا إن وجدت
+        if(m.imageKey) await delBlob(m.imageKey);
+        if(m.videoKey) await delBlob(m.videoKey);
+        meta = meta.filter(x=>x.id!==m.id); saveMeta();
+        location.hash = '#/';
+      });
+    }
+
+    // ====== صفحة التعديل ======
+    function renderEdit(id){
+      const m = byId(id); if(!m){ location.hash = '#/'; return; }
+      app.innerHTML = '';
+      const box = document.createElement('div'); box.className='card pad'; box.innerHTML = `<h2 style="margin-top:0">تعديل المنتج</h2>`;
+
+      const form = document.createElement('form'); form.id = 'editForm';
+      form.innerHTML = `
+        <div class="row two">
+          <div>
+            <label>اسم المنتج</label>
+            <input id="e_name" value="${escapeAttr(m.name)}" required />
+          </div>
+          <div>
+            <label>سعر المنتج (جنيه)</label>
+            <input id="e_price" type="number" inputmode="decimal" min="0" step="0.01" value="${m.price}" required />
+          </div>
+        </div>
+        <div class="spacer"></div>
+        <div class="row two">
+          <div>
+            <label>مكان المنتج</label>
+            <input id="e_location" value="${escapeAttr(m.location||'')}" />
+          </div>
+          <div>
+            <label>وصف المنتج</label>
+            <input id="e_description" value="${escapeAttr(m.description||'')}" />
+          </div>
+        </div>
+        <div class="spacer"></div>
+        <div class="row two">
+          <div>
+            <label>استبدال الفيديو (اختياري)</label>
+            <input id="e_video" type="file" accept="video/*" />
+          </div>
+          <div>
+            <label>استبدال الصورة (اختياري)</label>
+            <input id="e_image" type="file" accept="image/*" />
+          </div>
+        </div>
+        <div class="spacer"></div>
+        <div class="toolbar">
+          <button class="btn btn-primary" type="submit">حفظ التعديلات</button>
+          <button class="btn btn-ghost" type="button" id="cancelBtn">إلغاء</button>
+        </div>
+      `;
+
+      box.appendChild(form);
+      box.insertAdjacentHTML('afterbegin', `<button class="btn btn-ghost" onclick="location.hash='#/item/${m.id}'">⬅︎ رجوع</button>`);
+      app.appendChild(box);
+
+      $('#cancelBtn').addEventListener('click', ()=>{ location.hash = '#/item/'+m.id; });
+
+      form.addEventListener('submit', async (e)=>{
+        e.preventDefault();
+        // تحديث القيم الأساسية
+        m.name = $('#e_name').value.trim();
+        m.price = parseFloat($('#e_price').value||'0');
+        m.location = $('#e_location').value.trim();
+        m.description = $('#e_description').value.trim();
+
+        // استبدال الميديا إذا تم اختيار ملفات جديدة
+        const newImg = $('#e_image').files[0] || null;
+        const newVid = $('#e_video').files[0] || null;
+        if(newImg){ if(m.imageKey) await delBlob(m.imageKey); m.imageKey = 'img_'+m.id; await putBlob(m.imageKey, newImg); }
+        if(newVid){ if(m.videoKey) await delBlob(m.videoKey); m.videoKey = 'vid_'+m.id; await putBlob(m.videoKey, newVid); }
+
+        saveMeta();
+        location.hash = '#/item/' + m.id;
+      });
+    }
+
+    // ====== Utils ======
+    function formatPrice(n){
+      const num = Number(n||0);
+      try { return new Intl.NumberFormat('ar-EG', {style:'currency', currency:'EGP'}).format(num); }
+      catch { return num + ' جنيه'; }
+    }
+    function escapeHtml(s){ return (s||'').replace(/[&<>\"]/g, c=> ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]) ); }
+    function escapeAttr(s){ return escapeHtml(s).replace(/"/g,'&quot;'); }
+
+    // ====== بدء التطبيق ======
+    loadMeta();
+    router();
+  </script>
+</body>
+</html>
